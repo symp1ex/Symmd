@@ -43,7 +43,12 @@ Object.assign(native, {
 })
 const root = createRoot(document.getElementById('root'))
 const ref = createRef()
-const render = (theme) => root.render(<LogViewer ref={ref} info={info} theme={theme} fontSize={14} wordWrap={false} onInfo={() => {}} onPosition={() => {}} onError={(error) => errors.push(error)} />)
+const colors = {
+  dark: { verbose: '#6A9955', debug: '#D0AC75', info: '#48A9B8', warning: '#CE9178', error: '#D16969', date: '#6A9955', constant: '#569CD6', string: '#CE9178', exceptiontype: '#D16969', exception: '#CE9178' },
+  light: { verbose: '#008000', debug: '#D0AC75', info: '#098658', warning: '#A31515', error: '#811F3F', date: '#008000', constant: '#0000FF', string: '#A31515', exceptiontype: '#811F3F', exception: '#A31515' },
+}
+monaco.configureLogColors(colors)
+const render = (theme) => root.render(<LogViewer ref={ref} info={info} colors={colors[theme]} theme={theme} fontSize={14} wordWrap={false} onInfo={() => {}} onPosition={() => {}} onError={(error) => errors.push(error)} />)
 render('dark')
 // Imperative calls from DevTools need a committed React tree before the focus RAF.
 window.logFindFixture = { ref, monaco, errors, searches, edits, render, showFind: () => flushSync(() => ref.current.showFind()) }

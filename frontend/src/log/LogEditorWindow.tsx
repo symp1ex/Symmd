@@ -43,6 +43,8 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
   const windowBytesRef = useRef(0)
   const lastScrollPositionRef = useRef<monaco.IPosition | undefined>(undefined)
   const searchSelectionRef = useRef<monaco.Range | undefined>(undefined)
+  const searchMatchRef = useRef<{ offset: number; query: string } | undefined>(undefined)
+  const searchDecorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null)
   const searchRequestRef = useRef(0)
   const detachedSelectionRef = useRef<ScrollAnchor['selection']>(undefined)
   const viewportVersionRef = useRef(0)
@@ -72,6 +74,11 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
     const editor = editorRef.current
     const model = editor?.getModel()
     if (!editor || !model) return
+    const wasSearchSelection = searchSelectionRef.current && editor.getSelection()?.equalsRange(searchSelectionRef.current)
+    const match = searchQuery ? { offset: target, query: searchQuery } : anchor ? searchMatchRef.current : undefined
+    searchMatchRef.current = match
+    searchSelectionRef.current = undefined
+    searchDecorationsRef.current?.clear()
     suppressRef.current = true
     model.setValue(window.text)
     model.setEOL(monaco.editor.EndOfLineSequence.LF)
@@ -91,9 +98,14 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
     if (rawIndex > 0 && window.text[rawIndex - 1] === '\r' && window.text[rawIndex] === '\n') rawIndex--
     const relative = rawStringIndexToModelIndex(window.text, rawIndex) ?? 0
     const start = model.getPositionAt(relative)
-    const selected = searchQuery ? logTextMatches({ offset: window.offset, next: window.next, text: window.text, truncated: false, encoding: window.encoding }, searchQuery, target).find((match) => match.selected) : undefined
+    const selected = match && match.offset >= window.offset && match.offset < window.next
+      ? logTextMatches({ offset: window.offset, next: window.next, text: window.text, truncated: false, encoding: window.encoding }, match.query, match.offset).find((item) => item.selected)
+      : undefined
     const selectedStart = selected ? rawStringIndexToModelIndex(window.text, selected.start) : undefined
     const end = selected ? rawStringIndexToModelIndex(window.text, selected.end) : undefined
+    const searchRange = selectedStart === undefined || end === undefined
+      ? undefined : monaco.Range.fromPositions(model.getPositionAt(selectedStart), model.getPositionAt(end))
+    if (searchRange) searchDecorationsRef.current?.set([{ range: searchRange, options: { inlineClassName: 'log-editor-match' } }])
     if (anchor) {
       const position = (logical: number) => {
         const raw = logByteOffsetToStringIndex(window.text, logical - window.offset, window.encoding)
@@ -107,25 +119,22 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
         if (from && to) {
           editor.setSelection(monaco.Selection.fromPositions(from, to))
           detachedSelectionRef.current = undefined
-          if (searchSelectionRef.current) searchSelectionRef.current = editor.getSelection() ?? undefined
+          if (wasSearchSelection) searchSelectionRef.current = searchRange
         } else {
           editor.setPosition(visible)
           if (!detachedSelectionRef.current) callbacksRef.current.onError('Cursor or selection is outside the loaded window. Click or move the cursor to edit.')
           detachedSelectionRef.current = anchor.selection
-          searchSelectionRef.current = undefined
         }
         editor.setScrollPosition({ scrollTop: editor.getTopForPosition(visible.lineNumber, visible.column) - anchor.top, scrollLeft: anchor.left }, monaco.editor.ScrollType.Immediate)
       }
       editor.updateOptions({ readOnly: savingRef.current || !displayEditableRef.current || !!detachedSelectionRef.current })
-    } else if (selectedStart !== undefined && end !== undefined) {
+    } else if (searchRange) {
       detachedSelectionRef.current = undefined
-      const range = monaco.Range.fromPositions(model.getPositionAt(selectedStart), model.getPositionAt(end))
-      searchSelectionRef.current = range
-      editor.setSelection(range)
-      editor.revealRangeInCenter(range)
+      searchSelectionRef.current = searchRange
+      editor.setSelection(searchRange)
+      editor.revealRangeInCenter(searchRange)
     } else {
       detachedSelectionRef.current = undefined
-      searchSelectionRef.current = undefined
       editor.setPosition(start)
       editor.revealPositionInCenter(start)
     }
@@ -146,6 +155,8 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
     seek,
     clearSearchSelection: () => {
       searchRequestRef.current++
+      searchMatchRef.current = undefined
+      searchDecorationsRef.current?.clear()
       const editor = editorRef.current
       const selection = editor?.getSelection()
       if (searchSelectionRef.current && selection?.equalsRange(searchSelectionRef.current)) {
@@ -170,6 +181,7 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
       renderWhitespace: 'selection', padding: { top: 12 },
     })
     editorRef.current = editor
+    searchDecorationsRef.current = editor.createDecorationsCollection()
     const content = editor.onDidChangeModelContent((event) => {
       if (suppressRef.current) return
       viewportVersionRef.current++
@@ -360,6 +372,10 @@ export const LogEditorWindow = forwardRef<LogEditorWindowHandle, Props>(function
       window.removeEventListener('pointerup', pointerUp, true)
       window.removeEventListener('pointercancel', pointerUp, true)
       window.removeEventListener('blur', pointerUp)
+      searchDecorationsRef.current?.clear()
+      searchDecorationsRef.current = null
+      searchMatchRef.current = undefined
+      searchSelectionRef.current = undefined
       editor.dispose()
       editorRef.current = null
     }

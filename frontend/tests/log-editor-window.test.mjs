@@ -43,6 +43,39 @@ function setup(text = '0123456789abcdef\n'.repeat(400000), encoding = 'UTF-8') {
   return { ref, info, host, reads, windows, errors, positions, edits }
 }
 
+test('the log result decoration follows a window shift and clearing it preserves a manual selection', async () => {
+  const match = 3 << 20
+  const text = '0123456789abcdef\n'.repeat(400000)
+  const state = setup(text.slice(0, match) + 'needle' + text.slice(match + 6))
+  try {
+    await wait(0)
+    const { seek, clearSearchSelection } = state.ref.current
+    await seek(match, 'needle')
+    const editor = harness.runtime.instance
+    const model = editor.getModel()
+    const result = () => editor.decorations[0]?.range
+    const selectionText = () => model.getValue().slice(model.getOffsetAt(editor.getSelection().getStartPosition()), model.getOffsetAt(editor.getSelection().getEndPosition()))
+    assert.equal(selectionText(), 'needle')
+    assert.ok(editor.getSelection().equalsRange(result()))
+    assert.equal(editor.decorations[0].options.inlineClassName, 'log-editor-match')
+    editor.scrollTo(7)
+    await wait()
+    assert.equal(state.reads.length, 3)
+    assert.equal(state.windows.at(-1).offset + model.getOffsetAt(result().getStartPosition()), match)
+    assert.equal(selectionText(), 'needle')
+    const end = result().getEndPosition()
+    editor.setSelection(harness.Selection.fromPositions(result().getStartPosition(), { ...end, column: end.column - 2 }))
+    clearSearchSelection()
+    assert.deepEqual(editor.decorations, [])
+    assert.equal(selectionText(), 'need')
+    await seek(match, 'needle')
+    await seek(0)
+    assert.deepEqual(editor.decorations, [])
+    assert.equal(editor.getSelection().isEmpty(), true)
+    assert.deepEqual(state.errors, [])
+  } finally { harness.dispose() }
+})
+
 test('Select All in an intermediate window keeps the whole model selected without loading', async () => {
   const state = setup()
   try {

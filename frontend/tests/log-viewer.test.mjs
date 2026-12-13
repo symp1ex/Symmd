@@ -193,7 +193,7 @@ test('find navigation wraps in both directions and reports only a genuinely miss
       pollLogSearch: async (_handle, id) => ({ done: true, offset: results[id - 1] }),
       cancelLogSearch: async () => {},
     }
-    const find = makeFind(native, { handle: 1 }, 'k', { current: undefined }, () => {}, { current: 0 }, { current: origin }, { current: { size } }, (value) => { status = value }, (value) => selected.push(value), { current: matchOffset }, async () => {}, { current: { flush: async () => { flushes++ }, seek: async (offset) => selected.push(offset) } }, (error) => { throw error }, {})
+    const find = makeFind(native, { handle: 1 }, 'k', { current: undefined }, () => {}, { current: 0 }, { current: origin }, { current: { size } }, (value) => { status = value }, (value) => selected.push(value), { current: matchOffset }, async () => {}, { current: { flush: async () => { flushes++ }, seek: async (offset) => selected.push(offset), clearSearchSelection() {} } }, (error) => { throw error }, {})
     await find(previous, fromOrigin)
     return { calls, selected, status }
   }
@@ -223,10 +223,6 @@ test('Monaco scroll, search selection, clear, and right-edge hit areas stay loca
   assert.match(editor, /scroll\.dispose\(\)/)
   assert.match(editor, /modelIndexToRawStringIndex\(rawRef\.current, index\)/)
   assert.match(editor, /logStringIndexToByteOffset\(rawRef\.current, rawIndex, window\.encoding\)/)
-  assert.match(editor, /searchQuery \? logTextMatches\(/)
-  assert.match(editor, /editor\.setSelection\(range\)/)
-  assert.match(editor, /editor\.revealRangeInCenter\(range\)/)
-  assert.match(editor, /searchSelectionRef\.current = undefined\s*editor\.setPosition\(start\)/)
   assert.match(editor, /searchQuery && searchRequest !== searchRequestRef\.current/)
   assert.match(editor, /selection\?\.equalsRange\(searchSelectionRef\.current\)/)
   assert.match(viewer, /editorRef\.current\?\.seek\(result\.offset, query\)/)
@@ -262,7 +258,7 @@ test('pathological lines have bounded visual rows, cache, and DOM window', () =>
   assert.ok(visibleLogLines(rows, rows.length * 11, 660, 22).visible.length <= 38)
 })
 
-test('log highlighting uses Monaco token priority and original theme colors', () => {
+test('log highlighting uses Monaco token priority and preserves token styles', () => {
   const viewer = readFileSync(new URL('../src/log/LogViewer.tsx', import.meta.url), 'utf8')
   const css = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8')
   const app = readFileSync(new URL('../src/app/App.tsx', import.meta.url), 'utf8')
@@ -271,9 +267,8 @@ test('log highlighting uses Monaco token priority and original theme colors', ()
   assert.equal(classifyLogFragment('  at [ERROR] foo'), 'string.key.log.exception')
   assert.match(app, /wordWrap=\{preferences\.wordWrap\} onInfo=/)
   assert.doesNotMatch(app, /checked=\{preferences\.wordWrap\} disabled=\{logDocument\}/)
-  for (const color of ['#d16969', '#811f3f', '#6a9955', '#008000', '#569cd6', '#0000ff']) assert.ok(css.includes(color))
-  assert.match(css, /\.log-token--error \{ color: #d16969; font-weight: bold; \}/)
-  assert.match(css, /\.log-viewer--light \.log-token--error, \.log-viewer--light \.log-token--exceptiontype \{ color: #811f3f; \}/)
+  assert.match(css, /\.log-token--error \{ color: var\(--log-color-error\); font-weight: bold; \}/)
+  assert.match(css, /\.log-token--exceptiontype \{ color: var\(--log-color-exceptiontype\); font-style: italic; \}/)
   assert.match(css, /\.log-viewer--light \.log-scroll/)
   assert.match(css, /\.log-scroll::-webkit-scrollbar-thumb/)
   assert.doesNotMatch(viewer, /log-toolbar/)

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import assert from 'node:assert/strict'
 
 const port = process.env.SYMMD_CDP_PORT || '9333'
 const action = process.argv[2] || 'snapshot'
@@ -104,7 +105,7 @@ async function snapshot() {
     bridgeMissing: ${JSON.stringify([
       'ReportRuntimeEvent', 'GetInitialFile', 'OpenFile', 'ReadFile', 'SaveFile', 'SaveFileAs',
       'CheckFile', 'ResolveResource', 'OpenLink', 'SaveLinkAs', 'ShowContextMenu', 'ConfirmDiscard', 'ConfirmReload',
-      'GetPreferences', 'SavePreferences', 'SetDirty', 'SetBrowserFindEnabled', 'WindowMinimize',
+      'GetPreferences', 'GetLogColors', 'SavePreferences', 'SetDirty', 'SetBrowserFindEnabled', 'WindowMinimize',
       'WindowToggleMaximize', 'WindowClose', 'WindowDrag', 'WindowResize', 'CloseAfterSave',
     ])}.filter((name) => typeof window[name] !== 'function'),
     contextMenuProbe: window.__symmdContextMenuProbe,
@@ -242,6 +243,111 @@ if (action === 'snapshot') {
     }
   })`)
   await wait(300)
+} else if (action === 'log-colors') {
+  if (await evaluate('document.hidden')) {
+    // Let Monaco render its lines in a hidden diagnostic WebView.
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16)
+      window.cancelAnimationFrame = clearTimeout
+    ` })
+    await send('Page.reload')
+    for (let i = 0; i < 80 && !await evaluate('Boolean(document.querySelector(".log-viewer"))'); i++) await wait(50)
+  }
+  const palette = await evaluate('window.GetLogColors()')
+  const appearance = () => evaluate(`(() => {
+    const token = (selector, text) => {
+      const element = [...document.querySelectorAll(selector)].find(node => node.textContent === text)
+      if (!element) return null
+      const style = getComputedStyle(element)
+      return { color: style.color, weight: style.fontWeight, style: style.fontStyle }
+    }
+    const editor = '.log-editor-window .view-line span[class^="mtk"]'
+    return {
+      theme: document.querySelector('.log-viewer--light') ? 'light' : 'dark',
+      editorError: token(editor, 'ERROR'), navigationError: token('.log-token--error', 'ERROR'),
+      editorException: token(editor, 'TestException'), navigationException: token('.log-token--exceptiontype', 'TestException'),
+    }
+  })()`)
+  const rgb = (hex) => `rgb(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(', ')})`
+  async function check(theme, navigation) {
+    for (let i = 0; i < 80; i++) {
+      const state = await appearance()
+      const error = rgb(palette[theme].error)
+      const exception = rgb(palette[theme].exceptiontype)
+      const editorReady = state.editorError?.color === error && state.editorException?.color === exception
+      const navigationReady = !navigation || state.navigationError?.color === error && state.navigationException?.color === exception
+      if (state.theme === theme && editorReady && navigationReady) {
+        assert.equal(state.editorError.weight, '700')
+        assert.equal(state.editorException.style, 'italic')
+        if (navigation) {
+          assert.deepEqual(state.navigationError, state.editorError)
+          assert.deepEqual(state.navigationException, state.editorException)
+        }
+        console.log(JSON.stringify(state))
+        return
+      }
+      await wait(50)
+    }
+    assert.fail(`Expected ${theme} log colors: ${JSON.stringify(await appearance())}`)
+  }
+  await check('dark', false)
+  await evaluate(`document.querySelector('.log-editor-toolbar button').click()`)
+  await check('dark', true)
+  await evaluate(`document.querySelector('.titlebar__button--settings').click()`)
+  await wait(100)
+  await evaluate(`(() => {
+    const theme = document.querySelector('.settings-popover select')
+    theme.value = 'light'
+    theme.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await check('light', true)
+} else if (action === 'statusbar') {
+  await send('Page.reload')
+  for (let i = 0; i < 80 && !await evaluate("Boolean(document.querySelector('.markdown-preview__content') && document.querySelector('.statusbar span').textContent.endsWith('.md'))"); i++) await wait(50)
+  await send('Emulation.setDeviceMetricsOverride', { width: 720, height: 500, deviceScaleFactor: 1, mobile: false })
+  const geometry = () => evaluate(`(() => {
+    const bar = document.querySelector('.statusbar')
+    const [message, format] = bar.children
+    const toolbar = document.querySelector('.titlebar')
+    return {
+      message: message.textContent, textHeight: message.getBoundingClientRect().height,
+      barHeight: bar.getBoundingClientRect().height, format: format.textContent,
+      formatRight: format.getBoundingClientRect().right, barRight: bar.getBoundingClientRect().right,
+      workspaceHeight: document.querySelector('.workspace').getBoundingClientRect().height,
+      toolbarWidth: toolbar.getBoundingClientRect().width, viewportWidth: window.innerWidth,
+      rightmostButton: Math.max(...[...document.querySelectorAll('.titlebar button, .view-switcher button')].map(button => button.getBoundingClientRect().right)),
+    }
+  })()`)
+  try {
+    const short = await geometry()
+    assert.equal(short.barHeight, 22)
+    assert.equal(short.format, 'Markdown · UTF-8')
+    await evaluate(`(() => {
+      const link = document.createElement('a')
+      link.setAttribute('href', 'missing-' + 'x'.repeat(220) + '.md')
+      link.textContent = 'Missing file'
+      document.querySelector('.markdown-preview__content').appendChild(link)
+      link.click()
+      link.remove()
+    })()`)
+    let long
+    for (let i = 0; i < 40; i++) {
+      long = await geometry()
+      if (long.message.includes('missing-')) break
+      await wait(50)
+    }
+    assert.match(long.message, /^read ".*missing-x+\.md": open .*missing-x+\.md:/)
+    assert.ok(long.textHeight > short.textHeight && long.barHeight > short.barHeight)
+    assert.equal(short.workspaceHeight - long.workspaceHeight, long.barHeight - short.barHeight)
+    assert.equal(long.format, short.format)
+    assert.equal(long.formatRight, short.formatRight)
+    assert.ok(long.formatRight < long.barRight)
+    assert.equal(long.toolbarWidth, short.toolbarWidth)
+    assert.ok(long.toolbarWidth <= long.viewportWidth && long.rightmostButton <= long.viewportWidth)
+    console.log(JSON.stringify({ short, long }, null, 2))
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride')
+  }
 } else if (action === 'editor-find-actions') {
   await evaluate(`[...document.querySelectorAll('.view-switcher button')].find((button) => button.textContent === 'Editor')?.click()`)
   await wait(500)
@@ -255,8 +361,21 @@ if (action === 'snapshot') {
   const replaceState = await evaluate(`(() => { const widget = document.querySelector('.monaco-editor .find-widget'); const replace = widget?.querySelector('.replace-part'); return { widgetClassName: widget?.className ?? '', exists: Boolean(replace), replaceClassName: replace?.className ?? '', ariaHidden: replace?.getAttribute('aria-hidden') } })()`)
   if (!findState.exists || findState.ariaHidden === 'true' || !replaceState.exists || replaceState.ariaHidden === 'true') throw new Error(`Monaco Find/Replace actions are unavailable: find=${JSON.stringify(findState)} replace=${JSON.stringify(replaceState)}`)
 } else if (action === 'preview-find') {
+  await evaluate(`[...document.querySelectorAll('.view-switcher button')].find((button) => button.textContent === 'Editor')?.click()`)
+  await wait(100)
+  await evaluate(`(() => {
+    window.__previewFindBinding = window.SetBrowserFindEnabled
+    window.SetBrowserFindEnabled = async (enabled) => {
+      await window.__previewFindBinding(enabled)
+      window.__previewFindEnabled = enabled
+    }
+  })()`)
   await evaluate(`[...document.querySelectorAll('.view-switcher button')].find((button) => button.textContent === 'Preview')?.click()`)
   await wait(500)
+  const nativeFindEnabled = await evaluate('window.__previewFindEnabled')
+  await evaluate('window.SetBrowserFindEnabled = window.__previewFindBinding; delete window.__previewFindBinding; delete window.__previewFindEnabled')
+  assert.equal(nativeFindEnabled, true)
+  assert.equal(await evaluate(`document.querySelector('.markdown-preview').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ctrlKey: true, code: 'KeyF', key: 'f' }))`), true)
   const point = await evaluate(`(() => { const bounds = document.querySelector('.markdown-preview')?.getBoundingClientRect(); return bounds ? { x: bounds.left + bounds.width / 2, y: bounds.top + 80 } : null })()`)
   if (!point) throw new Error('Preview was not found')
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 })

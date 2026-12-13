@@ -102,6 +102,10 @@ func (a *Application) Run() error {
 	if settingsErr != nil {
 		a.logger.Warnf("settings load failed; using defaults: %v", settingsErr)
 	}
+	logColors, err := settings.LoadLogColors()
+	if err != nil {
+		a.logger.Errorf("log colors load failed; using defaults for affected colors: %v", err)
+	}
 	a.logger.Infof("application starting: frontend_url=%s version=%s files=%d bytes=%d initial_file=%t log=%s", a.frontend.URL, a.frontend.Version, a.frontend.FileCount, a.frontend.TotalBytes, a.initial != nil, filepath.Join(logger.Directory(), "symmd.log"))
 	if changed, err := registerFileAssociations(); err != nil {
 		a.logger.Errorf("file association registration failed: %v", err)
@@ -136,7 +140,7 @@ func (a *Application) Run() error {
 		w.Destroy()
 		return fmt.Errorf("register frontend resource filter: %w", err)
 	}
-	if err := a.bind(); err != nil {
+	if err := a.bind(logColors); err != nil {
 		w.Destroy()
 		return err
 	}
@@ -183,7 +187,7 @@ func (a *Application) Run() error {
 	return nil
 }
 
-func (a *Application) bind() error {
+func (a *Application) bind(logColors settings.LogColors) error {
 	bindings := []struct {
 		name string
 		fn   any
@@ -225,6 +229,7 @@ func (a *Application) bind() error {
 		{"ConfirmDiscard", a.confirmDiscard},
 		{"ConfirmReload", a.confirmReload},
 		{"GetPreferences", a.getPreferences},
+		{"GetLogColors", func() settings.LogColors { return logColors }},
 		{"SavePreferences", a.savePreferences},
 		{"CheckApplicationUpdate", a.checkApplicationUpdate},
 		{"InstallApplicationUpdate", a.installApplicationUpdate},

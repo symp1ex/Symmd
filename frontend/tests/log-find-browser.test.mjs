@@ -82,7 +82,29 @@ test('log find stays clickable above real Monaco Sticky Scroll', { skip: !browse
       await waitFor(`document.querySelector('.log-viewer--${theme}')`)
       await click('[aria-label="Find in log"]')
       await send('Input.insertText', { text: 'needle' }, sessionId)
-      await waitFor('document.querySelector(".log-find__count")?.textContent.includes("/ 160")')
+      await waitFor('document.querySelector(".log-find__count")?.textContent.includes("1 / 160") && document.querySelector(".log-editor-match")?.textContent === "needle"')
+      assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Find in log')
+      assert.equal(await evaluate('e.getModel().getValueInRange(e.getSelection())'), 'needle')
+      await click('.log-editor-toolbar button')
+      await waitFor('document.querySelector(".log-match--selected") && document.querySelector(".log-match")')
+      const appearance = await evaluate(`(() => {
+        const styles = (selector) => getComputedStyle(document.querySelector(selector))
+        return {
+          editorMatch: styles('.log-editor-match').backgroundColor,
+          current: styles('.log-match--selected').backgroundColor,
+          ordinary: styles('.log-match').backgroundColor,
+          ordinaryUnderline: styles('.log-match').boxShadow,
+          editorToken: styles('.log-editor-window .view-line [class^="mtk"]').color,
+          navigationToken: styles('.log-token--info').color,
+        }
+      })()`)
+      assert.equal(appearance.editorMatch, appearance.current)
+      assert.notEqual(appearance.current, appearance.ordinary)
+      assert.notEqual(appearance.ordinary, 'rgba(0, 0, 0, 0)')
+      assert.match(appearance.ordinaryUnderline, /inset/)
+      assert.equal(appearance.editorToken, theme === 'dark' ? 'rgb(72, 169, 184)' : 'rgb(9, 134, 88)')
+      assert.equal(appearance.navigationToken, appearance.editorToken)
+      await click('.log-editor-toolbar button')
       await evaluate('e.setScrollTop(180)')
       await waitFor('document.querySelector(".sticky-widget").getBoundingClientRect().height > 0')
       assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.log-find__field, .log-find__count, .log-find__icon')).filter(element => {
@@ -97,19 +119,25 @@ test('log find stays clickable above real Monaco Sticky Scroll', { skip: !browse
       await click('[aria-label="Find in log"]')
       await key('Enter', 'Enter')
       await waitFor('document.querySelector(".log-find__count").textContent.includes("2 / 160")')
+      assert.equal(await evaluate('e.getSelection().startLineNumber'), 3)
       await key('Enter', 'Enter', 8)
       await waitFor('document.querySelector(".log-find__count").textContent.includes("1 / 160")')
+      assert.equal(await evaluate('e.getSelection().startLineNumber'), 2)
       await click('[aria-label="Clear search"]')
       assert.equal(await evaluate('document.activeElement.value'), '')
+      await waitFor('!document.querySelector(".log-editor-match")')
+      await send('Input.insertText', { text: 'needle' }, sessionId)
+      await waitFor('document.querySelector(".log-editor-match")')
       await key('Escape', 'Escape')
-      await waitFor('!document.querySelector(".log-find") && e.hasTextFocus()')
+      await waitFor('!document.querySelector(".log-find, .log-editor-match") && e.hasTextFocus()')
       await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
       await evaluate('logFindFixture.showFind(); e.setScrollTop(180)')
       await waitFor('document.querySelector(".log-find input") === document.activeElement && document.querySelector(".sticky-widget").getBoundingClientRect().height > 0')
       await click('[aria-label="Close find"]')
-      await waitFor('!document.querySelector(".log-find") && e.hasTextFocus()')
+      await waitFor('!document.querySelector(".log-find, .log-editor-match") && e.hasTextFocus()')
       await evaluate('logFindFixture.showFind()')
       await waitFor('document.querySelector(".log-find input") === document.activeElement')
+      if (theme === 'dark') await click('[aria-label="Clear search"]')
     }
     // Other Monaco overlays retain their own order inside the editor context.
     await evaluate('e.getAction("actions.find").run()')

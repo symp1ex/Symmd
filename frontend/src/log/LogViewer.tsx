@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { native, type LogChunk, type LogCountResult, type LogInfo } from '../bridge/native'
+import { native, type LogChunk, type LogCountResult, type LogInfo, type LogTokenColors } from '../bridge/native'
 import * as monaco from '../editor/monaco'
 import { logTokenRules } from '../editor/logLanguage'
 import { LogEditorWindow, type LogEditorWindowHandle } from './LogEditorWindow'
@@ -114,9 +114,9 @@ export interface LogViewerHandle {
   setSaving(saving: boolean): void
 }
 
-interface Props { info: LogInfo; theme: 'dark' | 'light'; fontSize: number; wordWrap: boolean; onInfo(info: LogInfo): void; onPosition(offset: number): void; onError(message: string): void }
+interface Props { info: LogInfo; colors?: LogTokenColors; theme: 'dark' | 'light'; fontSize: number; wordWrap: boolean; onInfo(info: LogInfo): void; onPosition(offset: number): void; onError(message: string): void }
 
-export const LogViewer = forwardRef<LogViewerHandle, Props>(function LogViewer({ info, theme, fontSize, wordWrap, onInfo, onPosition, onError: showError }, ref) {
+export const LogViewer = forwardRef<LogViewerHandle, Props>(function LogViewer({ info, colors, theme, fontSize, wordWrap, onInfo, onPosition, onError: showError }, ref) {
   const onError = (message: string) => {
     if (message === 'context canceled' || message === 'search is no longer active' || message === 'count is no longer active') return
     void native.reportRuntimeEvent(message.startsWith('Cursor or selection') ? 'log-window' : 'frontend-error', `log handle=${info.handle}: ${message}`).catch(() => undefined)
@@ -349,6 +349,7 @@ export const LogViewer = forwardRef<LogViewerHandle, Props>(function LogViewer({
         await editorRef.current?.seek(result.offset, query)
         return
       }
+      editorRef.current?.clearSearchSelection()
       setStatus('No match')
     } catch (error) {
       if (request === searchSerial.current) onError(error instanceof Error ? error.message : String(error))
@@ -555,7 +556,9 @@ export const LogViewer = forwardRef<LogViewerHandle, Props>(function LogViewer({
     void native.reportRuntimeEvent('log-encoding', `handle=${info.handle} encoding=${info.encoding} bom=${info.bom}`).catch(() => undefined)
   }, [info.handle, info.encoding, info.bom])
 
-  return <div className={`log-viewer log-viewer--${theme}${wordWrap ? ' log-viewer--wrap' : ''}`} style={{ fontSize, '--log-gutter-width': `${gutterWidth}px`, '--log-top-padding': `${logTopPadding}px`, '--log-text-padding': `${logTextPadding}px`, '--log-global-thumb-height': `${globalThumbHeight}px` } as CSSProperties}>
+  const tokenColors = Object.fromEntries(Object.entries(colors ?? {}).map(([token, color]) => [`--log-color-${token}`, color]))
+  const highlightQuery = findOpen && !status ? query : ''
+  return <div className={`log-viewer log-viewer--${theme}${wordWrap ? ' log-viewer--wrap' : ''}`} style={{ ...tokenColors, fontSize, '--log-gutter-width': `${gutterWidth}px`, '--log-top-padding': `${logTopPadding}px`, '--log-text-padding': `${logTextPadding}px`, '--log-global-thumb-height': `${globalThumbHeight}px` } as CSSProperties}>
     <div className="log-editor-toolbar"><button type="button" onClick={() => setNavigationOpen((open) => !open)}>{navigationOpen ? 'Hide navigation' : 'Show navigation'}</button><label title="Detection without a BOM is heuristic. Select to reopen; unsaved changes require confirmation.">Encoding <select aria-label="Log encoding" value={info.encoding} disabled={reopening} onChange={(event) => { void reopenEncoding(event.target.value) }}>{['UTF-8', 'UTF-16 LE', 'UTF-16 BE', 'Windows-1251', 'Windows-1252', 'CP866', 'KOI8-R'].map((encoding) => <option key={encoding}>{encoding}</option>)}</select></label><span>Select All applies to the current 2 MiB editor window</span></div>
     {findOpen && <div className="log-find" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind() } }}>
       <span className="log-find__field"><input ref={findRef} aria-label="Find in log" value={query} onChange={(event) => updateQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void find(event.shiftKey) }} />{query && <button type="button" className="log-find__clear" aria-label="Clear search" title="Clear search" onClick={() => { updateQuery(''); findRef.current?.focus() }}>×</button>}</span>
@@ -592,7 +595,7 @@ export const LogViewer = forwardRef<LogViewerHandle, Props>(function LogViewer({
     }}>
       <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
         <div style={{ position: 'absolute', top: first * rowHeight, left: 0, right: 0 }}>
-          {visible.map((row) => <div className={`log-row${row.overflow ? ' log-row--overflow' : ''}`} data-log-offset={row.line.offset} key={`${row.line.offset}:${row.part}`} style={{ height: rowHeight }} onClick={() => { void editorRef.current?.seek(row.line.offset); setNavigationOpen(false) }}><span className="log-offset">{row.part === 0 ? row.line.offset.toLocaleString() : ''}</span><span className="log-text">{highlighted(row, tokenCache, matchCache, query, matchOffset)}{row.last && row.line.truncated && <span className="log-truncated"> [line truncated]</span>}</span></div>)}
+          {visible.map((row) => <div className={`log-row${row.overflow ? ' log-row--overflow' : ''}`} data-log-offset={row.line.offset} key={`${row.line.offset}:${row.part}`} style={{ height: rowHeight }} onClick={() => { void editorRef.current?.seek(row.line.offset); setNavigationOpen(false) }}><span className="log-offset">{row.part === 0 ? row.line.offset.toLocaleString() : ''}</span><span className="log-text">{highlighted(row, tokenCache, matchCache, highlightQuery, matchOffset)}{row.last && row.line.truncated && <span className="log-truncated"> [line truncated]</span>}</span></div>)}
         </div>
       </div>
     </div>

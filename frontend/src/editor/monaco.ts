@@ -4,6 +4,7 @@ import 'monaco-editor/esm/vs/basic-languages/monaco.contribution'
 import 'monaco-editor/esm/vs/language/json/monaco.contribution'
 import { conf as batConfiguration, language as batLanguage } from 'monaco-editor/esm/vs/basic-languages/bat/bat'
 import { conf as powershellConfiguration, language as powershellLanguage } from 'monaco-editor/esm/vs/basic-languages/powershell/powershell'
+import type { LogColors, LogTokenColors } from '../bridge/native'
 import { resolveRegisteredLanguageID } from './languages'
 import { logLanguage } from './logLanguage'
 
@@ -46,40 +47,39 @@ languages.setMonarchTokensProvider('powershell', {
 languages.register({ id: 'log', extensions: ['.log'], aliases: ['Log', 'log'] })
 languages.setMonarchTokensProvider('log', logLanguage)
 
-const darkLogRules: editor.ITokenThemeRule[] = [
-  { token: 'comment.log.verbose', foreground: '6A9955' },
-  { token: 'markup.changed.log.debug', foreground: 'D0AC75' },
-  { token: 'markup.inserted.log.info', foreground: 'B5CEA8' },
-  { token: 'markup.deleted.log.warning', foreground: 'CE9178' },
-  { token: 'string.regexp.log.error', foreground: 'D16969', fontStyle: 'bold' },
-  { token: 'comment.log.date', foreground: '6A9955' },
-  { token: 'constant.language.log.constant', foreground: '569CD6' },
-  { token: 'string.log.string', foreground: 'CE9178' },
-  { token: 'string.regexp.log.exceptiontype', foreground: 'D16969', fontStyle: 'italic' },
-  { token: 'string.key.log.exception', foreground: 'CE9178', fontStyle: 'italic' },
+const logThemeRules: (editor.ITokenThemeRule & { color: keyof LogTokenColors })[] = [
+  { token: 'comment.log.verbose', color: 'verbose' },
+  { token: 'markup.changed.log.debug', color: 'debug' },
+  { token: 'markup.inserted.log.info', color: 'info' },
+  { token: 'markup.deleted.log.warning', color: 'warning' },
+  { token: 'string.regexp.log.error', color: 'error', fontStyle: 'bold' },
+  { token: 'comment.log.date', color: 'date' },
+  { token: 'constant.language.log.constant', color: 'constant' },
+  { token: 'string.log.string', color: 'string' },
+  { token: 'string.regexp.log.exceptiontype', color: 'exceptiontype', fontStyle: 'italic' },
+  { token: 'string.key.log.exception', color: 'exception', fontStyle: 'italic' },
+]
+
+const darkLanguageRules: editor.ITokenThemeRule[] = [
   { token: 'support.function.bat', foreground: 'DCDCAA' },
   { token: 'support.function.ps1', foreground: 'DCDCAA' },
   { token: 'attribute.name.ps1', foreground: '569CD6' },
 ]
 
-const lightLogRules: editor.ITokenThemeRule[] = [
-  { token: 'comment.log.verbose', foreground: '008000' },
-  { token: 'markup.changed.log.debug', foreground: 'D0AC75' },
-  { token: 'markup.inserted.log.info', foreground: '098658' },
-  { token: 'markup.deleted.log.warning', foreground: 'A31515' },
-  { token: 'string.regexp.log.error', foreground: '811F3F', fontStyle: 'bold' },
-  { token: 'comment.log.date', foreground: '008000' },
-  { token: 'constant.language.log.constant', foreground: '0000FF' },
-  { token: 'string.log.string', foreground: 'A31515' },
-  { token: 'string.regexp.log.exceptiontype', foreground: '811F3F', fontStyle: 'italic' },
-  { token: 'string.key.log.exception', foreground: 'A31515', fontStyle: 'italic' },
+const lightLanguageRules: editor.ITokenThemeRule[] = [
   { token: 'support.function.bat', foreground: '795E26' },
   { token: 'support.function.ps1', foreground: '795E26' },
   { token: 'attribute.name.ps1', foreground: '0000FF' },
 ]
 
-editor.defineTheme('symmd-dark', { base: 'vs-dark', inherit: true, rules: darkLogRules, colors: {} })
-editor.defineTheme('symmd-light', { base: 'vs', inherit: true, rules: lightLogRules, colors: {} })
+export function configureLogColors(colors?: LogColors): void {
+  const rulesFor = (theme: keyof LogColors) => logThemeRules.map(({ color, ...rule }) => ({
+    ...rule,
+    foreground: colors?.[theme][color].slice(1),
+  }))
+  editor.defineTheme('symmd-dark', { base: 'vs-dark', inherit: true, rules: [...rulesFor('dark'), ...darkLanguageRules], colors: {} })
+  editor.defineTheme('symmd-light', { base: 'vs', inherit: true, rules: [...rulesFor('light'), ...lightLanguageRules], colors: {} })
+}
 
 export function editorTheme(theme: 'dark' | 'light'): string {
   return theme === 'dark' ? 'symmd-dark' : 'symmd-light'

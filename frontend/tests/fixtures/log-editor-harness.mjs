@@ -29,6 +29,9 @@ export const editor = {
       getValue: () => value,
       getPosition() { return this.position },
       getSelection() { return this.selection },
+      createDecorationsCollection() {
+        return { set: (decorations) => { this.decorations = decorations }, clear: () => { this.decorations = [] } }
+      },
       getScrollTop() { return this.top }, getScrollLeft() { return this.left },
       getScrollHeight() { return this.getTopForPosition(model.getLineCount(), model.getLineMaxColumn(model.getLineCount())) + 20 },
       getLayoutInfo() { return { height: this.height, contentLeft: 0 } },

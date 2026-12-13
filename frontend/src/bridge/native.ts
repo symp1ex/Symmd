@@ -11,6 +11,8 @@ export interface LogSearchResult { done: boolean; offset: number; error?: string
 export interface LogCountResult { done: boolean; total: number; ordinal: number; error?: string }
 export interface LogWindow { offset: number; next: number; text: string; size: number; revision: number; editable: boolean; encoding: string; error?: string }
 export interface LogSaveResult { done: boolean; written: number; total: number; error?: string; info?: LogInfo }
+export type LogTokenColors = Record<'verbose' | 'debug' | 'info' | 'warning' | 'error' | 'date' | 'constant' | 'string' | 'exceptiontype' | 'exception', string>
+export type LogColors = Record<'dark' | 'light', LogTokenColors>
 
 export interface FileState { exists: boolean; modifiedNs: number }
 export interface ContextMenuOptions {
@@ -81,6 +83,7 @@ declare global {
     ConfirmDiscard(name: string): Promise<boolean>
     ConfirmReload(name: string): Promise<boolean>
     GetPreferences(): Promise<Preferences>
+    GetLogColors(): Promise<LogColors>
     SavePreferences(preferences: Preferences): Promise<void>
     CheckApplicationUpdate(automatic: boolean): Promise<UpdateCheckStartResult>
     InstallApplicationUpdate(): Promise<UpdateInstallResult>
@@ -131,6 +134,7 @@ export const native = {
   confirmDiscard: (name: string) => window.ConfirmDiscard(name),
   confirmReload: (name: string) => window.ConfirmReload(name),
   getPreferences: () => window.GetPreferences(),
+  getLogColors: () => window.GetLogColors(),
   savePreferences: (preferences: Preferences) => window.SavePreferences(preferences),
   checkApplicationUpdate: (automatic: boolean) => window.CheckApplicationUpdate(automatic),
   installApplicationUpdate: () => window.InstallApplicationUpdate(),
