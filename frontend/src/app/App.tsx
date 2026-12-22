@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { native, type DroppedItem, type LogColors, type MarkdownFile, type Preferences, type UpdateCheckResult } from '../bridge/native'
 import { MarkdownEditor, type MarkdownEditorHandle } from '../editor/MarkdownEditor'
@@ -48,6 +48,7 @@ export function App({ logColors }: { logColors?: LogColors }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editorLine, setEditorLine] = useState(1)
   const [previewLine, setPreviewLine] = useState<number>()
+  const [previewFragment, setPreviewFragment] = useState<{ documentID: string; fragment: string }>()
   const [message, setMessage] = useState('')
   const [savingLogJob, setSavingLogJob] = useState<{ handle: number; id: number }>()
   const [logPosition, setLogPosition] = useState<{ id: string; offset: number }>()
@@ -79,7 +80,9 @@ export function App({ logColors }: { logColors?: LogColors }) {
   const active = activeDocument(documents, activeID)
   const logDocument = active ? isLogDocument(active) : false
   const activeViewMode = active ? effectiveViewMode(active, viewMode) : viewMode
-  const previewSource = useDebounced(active?.content ?? '', 100)
+  const previewDocument = useMemo(() => ({ id: active?.id, source: active?.content ?? '' }), [active?.id, active?.content])
+  const debouncedPreview = useDebounced(previewDocument, 100)
+  const previewSource = (debouncedPreview.id === previewDocument.id ? debouncedPreview : previewDocument).source
   const persistedSplit = useDebounced(splitPercent, 300)
   const anyDirty = documents.some(isDirty)
   const onLogPosition = useCallback((offset: number) => {
@@ -236,11 +239,12 @@ export function App({ logColors }: { logColors?: LogColors }) {
     return () => document.removeEventListener('pointerdown', closeSettings, true)
   }, [settingsOpen])
 
-  const addFile = useCallback(async (file: MarkdownFile, initial = false) => {
+  const addFile = useCallback(async (file: MarkdownFile, initial = false, fragment?: string) => {
     const pathKey = file.path.toLocaleLowerCase()
     const existing = documentsRef.current.find((document) => document.path && document.path.toLocaleLowerCase() === pathKey)
     if (existing) {
       setActiveID(existing.id)
+      if (fragment) setPreviewFragment({ documentID: existing.id, fragment })
       return
     }
     if (pathKey && openingPathsRef.current.has(pathKey)) return
@@ -250,9 +254,15 @@ export function App({ logColors }: { logColors?: LogColors }) {
       if (isLogDocument(file)) document.log = await native.openLog(file.path)
       setDocuments((current) => initial && current.length === 1 && !current[0].path ? [document] : [...current, document])
       setActiveID(document.id)
+      if (fragment) setPreviewFragment({ documentID: document.id, fragment })
     } finally {
       if (pathKey) openingPathsRef.current.delete(pathKey)
     }
+  }, [])
+
+  const openPreviewDocument = useCallback((file: MarkdownFile, fragment?: string) => addFile(file, false, fragment), [addFile])
+  const handlePreviewFragment = useCallback((request: { fragment: string }) => {
+    setPreviewFragment((current) => current === request ? undefined : current)
   }, [])
 
   useEffect(() => {
@@ -427,7 +437,7 @@ export function App({ logColors }: { logColors?: LogColors }) {
     setActivePane(activePaneRef.current)
   }, [settingsOpen, setActivePane])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setEditorLine(1)
     setPreviewLine(undefined)
   }, [activeID])
@@ -593,9 +603,9 @@ export function App({ logColors }: { logColors?: LogColors }) {
         </div>
       </div>
       <main className={`workspace workspace--${activeViewMode}`}>
-        {activeViewMode !== 'preview' && <section className="editor-pane" style={activeViewMode === 'split' ? { width: `${splitPercent}%` } : undefined} onPointerDownCapture={() => setActivePane('editor')} onFocusCapture={() => setActivePane('editor')}>{active.log ? <LogViewer key={active.id} ref={logViewerRef} info={active.log} colors={logColors?.[preferences.theme]} theme={preferences.theme} fontSize={preferences.fontSize} wordWrap={preferences.wordWrap} onInfo={(info) => setDocuments((current) => current.map((item) => item.id === active.id && (!item.log || info.revision >= item.log.revision) ? { ...item, log: info, modifiedNs: info.modifiedNs } : item))} onPosition={onLogPosition} onError={setMessage} /> : <MarkdownEditor ref={markdownEditorRef} value={active.content} onChange={updateActiveContent} onScrollLine={setEditorLine} revealLine={preferences.previewSync ? previewLine : undefined} theme={preferences.theme} fontSize={preferences.fontSize} wordWrap={preferences.wordWrap} language={languageForDocument(active)} />}</section>}
+        {activeViewMode !== 'preview' && <section className="editor-pane" style={activeViewMode === 'split' ? { width: `${splitPercent}%` } : undefined} onPointerDownCapture={() => setActivePane('editor')} onFocusCapture={() => setActivePane('editor')}>{active.log ? <LogViewer key={active.id} ref={logViewerRef} info={active.log} colors={logColors?.[preferences.theme]} theme={preferences.theme} fontSize={preferences.fontSize} wordWrap={preferences.wordWrap} onInfo={(info) => setDocuments((current) => current.map((item) => item.id === active.id && (!item.log || info.revision >= item.log.revision) ? { ...item, log: info, modifiedNs: info.modifiedNs } : item))} onPosition={onLogPosition} onError={setMessage} /> : <MarkdownEditor ref={markdownEditorRef} documentID={active.id} value={active.content} onChange={updateActiveContent} onScrollLine={setEditorLine} revealLine={preferences.previewSync ? previewLine : undefined} theme={preferences.theme} fontSize={preferences.fontSize} wordWrap={preferences.wordWrap} language={languageForDocument(active)} />}</section>}
         {activeViewMode === 'split' && <div className="splitter" role="separator" aria-orientation="vertical" onPointerDown={beginSplitterDrag} />}
-        {activeViewMode !== 'editor' && <section className="preview-pane" onPointerDownCapture={() => setActivePane('preview')} onFocusCapture={() => setActivePane('preview')}><MarkdownPreview source={previewSource} documentPath={active.path} sourceLine={editorLine} onSourceLine={setPreviewLine} onOpenDocument={(file) => { void addFile(file).catch((error: unknown) => setMessage(error instanceof Error ? error.message : String(error))) }} onError={setMessage} syncEnabled={preferences.previewSync} theme={preferences.theme} zoom={preferences.previewZoom} /></section>}
+        {activeViewMode !== 'editor' && <section className="preview-pane" onPointerDownCapture={() => setActivePane('preview')} onFocusCapture={() => setActivePane('preview')}><MarkdownPreview key={active.id} source={previewSource} documentPath={active.path} sourceLine={editorLine} onSourceLine={setPreviewLine} onOpenDocument={openPreviewDocument} fragmentRequest={previewFragment?.documentID === active.id ? previewFragment : undefined} onFragmentHandled={handlePreviewFragment} onError={setMessage} syncEnabled={preferences.previewSync} theme={preferences.theme} zoom={preferences.previewZoom} /></section>}
       </main>
       <footer className="statusbar"><span>{message || (active.path || 'Unsaved document')}</span><span>{active.log ? `Byte ${(logPosition?.id === active.id ? logPosition.offset : 0).toLocaleString()} / ${active.log.size.toLocaleString()} · Log · ${active.log.encoding}` : 'Markdown · UTF-8'}</span></footer>
     </div>

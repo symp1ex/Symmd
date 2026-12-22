@@ -67,6 +67,7 @@ type MonacoGlobal = typeof globalThis & { MonacoEnvironment?: { getWorker(): Wor
 }
 
 interface Props {
+  documentID: string
   value: string
   onChange(value: string): void
   onScrollLine(line: number): void
@@ -82,10 +83,11 @@ export interface MarkdownEditorHandle {
   findNext(previous: boolean): void
 }
 
-export const MarkdownEditor = forwardRef<MarkdownEditorHandle, Props>(function MarkdownEditor({ value, onChange, onScrollLine, revealLine, theme, fontSize, wordWrap, language }, ref) {
+export const MarkdownEditor = forwardRef<MarkdownEditorHandle, Props>(function MarkdownEditor({ documentID, value, onChange, onScrollLine, revealLine, theme, fontSize, wordWrap, language }, ref) {
   const hostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const changingRef = useRef(false)
+  const documentIDRef = useRef(documentID)
   const onChangeRef = useRef(onChange)
   const onScrollLineRef = useRef(onScrollLine)
   onChangeRef.current = onChange
@@ -130,7 +132,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, Props>(function M
       if (!changingRef.current) onChangeRef.current(editor.getValue())
     })
     const scrollSubscription = editor.onDidScrollChange((event) => {
-      if (event.scrollTopChanged) onScrollLineRef.current(editor.getVisibleRanges()[0]?.startLineNumber ?? 1)
+      if (!changingRef.current && event.scrollTopChanged) onScrollLineRef.current(editor.getVisibleRanges()[0]?.startLineNumber ?? 1)
     })
     const showContextMenu = (event: MouseEvent) => {
       event.preventDefault()
@@ -161,11 +163,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, Props>(function M
 
   useEffect(() => {
     const editor = editorRef.current
-    if (!editor || editor.getValue() === value) return
+    if (!editor) return
+    const switchedDocument = documentIDRef.current !== documentID
+    const changedContent = editor.getValue() !== value
+    if (!switchedDocument && !changedContent) return
+    documentIDRef.current = documentID
     changingRef.current = true
-    editor.setValue(value)
+    if (changedContent) editor.setValue(value)
+    if (switchedDocument) editor.setScrollTop(0, monaco.editor.ScrollType.Immediate)
     changingRef.current = false
-  }, [value])
+  }, [documentID, value])
 
   useEffect(() => {
     const model = editorRef.current?.getModel()

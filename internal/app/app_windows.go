@@ -324,6 +324,10 @@ const runtimeInstrumentation = `(function () {
 
   window.addEventListener("error", function (event) {
     var target = event.target;
+    if (target instanceof HTMLImageElement && target.closest(".markdown-preview")) {
+      report("resource-error", "Could not load preview image: browser image loading failed");
+      return;
+    }
     if (target && target !== window && (target.src || target.href)) {
       report("resource-error", target.src || target.href);
       return;
@@ -357,6 +361,8 @@ func (a *Application) reportRuntimeEvent(kind, detail string) {
 	switch kind {
 	case "bootstrap-error", "bridge-missing", "drop-error", "frontend-error", "resource-error", "unhandled-rejection", "context-menu-error", "monaco-worker-error":
 		a.logger.Errorf("frontend event: %s: %s", kind, detail)
+	case "markdown-yaml-error", "markdown-math-error", "markdown-link-error":
+		a.logger.Warnf("frontend event: %s: %s", kind, detail)
 	case "drop-rejected":
 		a.logger.Warnf("frontend event: %s: %s", kind, detail)
 	default:

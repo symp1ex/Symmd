@@ -457,9 +457,77 @@ test('allows safe details HTML and parses a fenced block inside it', () => {
 
 test('neutralizes executable raw HTML and attributes', () => {
   const html = renderMarkdown('<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>\n\n<a href="javascript:alert(3)" onclick="alert(4)">x</a>\n\n<iframe src="https://example.com"></iframe>\n\n<style>body{display:none}</style>\n\n<svg onload="alert(5)"></svg>\n\n<details onclick="alert(6)" open><summary style="color:red">safe</summary></details>')
-  assert.doesNotMatch(html, /<(?:script|img|a|iframe|style|svg)\b/i)
-  assert.doesNotMatch(html, /<(?:details|summary)\b[^>]+(?:on\w+|style)\s*=/i)
-  assert.match(html, /<details open data-source-line="13"><summary>safe<\/summary><\/details>/)
+  assert.doesNotMatch(html, /<(?:script|iframe|style|svg)\b/i)
+  assert.doesNotMatch(html, /<(?:img|a|details|summary)\b[^>]+(?:on\w+|style)\s*=/i)
+  assert.match(html, /<a>x<\/a>/)
+  assert.match(html, /<img [^>]*data-resource-src="x"/)
+  assert.match(html, /<details open="" data-source-line="13"><summary>safe<\/summary><\/details>/)
+})
+
+test('renders YAML mapping as literal metadata and preserves LF and CRLF source lines', () => {
+  const source = '---\nname: "<b>literal</b>"\nlist: [one, two]\nflag: false\n---\n\n## Install\n\n---\n\nTail'
+  for (const eol of ['\n', '\r\n']) {
+    const html = renderMarkdown(source.replaceAll('\n', eol))
+    assert.match(html, /^<table data-source-line="1"><tbody>/)
+    assert.match(html, /<th scope="row">name<\/th><td>&lt;b&gt;literal&lt;\/b&gt;<\/td>/)
+    assert.match(html, /<td>\[&quot;one&quot;,&quot;two&quot;\]<\/td>/)
+    assert.match(html, /<td>false<\/td>/)
+    assert.match(html, /<h2 data-source-line="7" id="install">Install<\/h2>\s*<hr>\s*<p data-source-line="11">Tail/)
+  }
+  assert.match(renderMarkdown('---\n\nTitle\n---'), /^<hr>\s*<h2 data-source-line="3" id="title">/)
+  assert.match(renderMarkdown('---\n\nordinary paragraph'), /^<hr>\s*<p data-source-line="3">/)
+  assert.match(renderMarkdown('Title\n===\n\n---\nname: not metadata\n---'), /^<h1 data-source-line="1" id="title">Title<\/h1>\s*<hr>/)
+})
+
+test('keeps invalid YAML source visible and produces a source-free diagnostic', () => {
+  const diagnostics = []
+  const html = renderMarkdown('---\nsecret: [<input>\n---\n\n# Still here', diagnostics)
+  assert.match(html, /<pre data-source-line="1"[^>]*>---\nsecret: \[&lt;input&gt;\n---<\/pre>/)
+  assert.match(html, /<h1 data-source-line="5" id="still-here">Still here/)
+  assert.deepEqual(diagnostics.map(({ kind }) => kind), ['markdown-yaml-error'])
+  assert.doesNotMatch(diagnostics[0].detail, /secret|input/)
+})
+
+test('renders inline, delimited and fenced math with their source lines', () => {
+  const html = renderMarkdown('Before $x^2$ after.\n$$\n\\frac{1}{2}\n$$\n\n```math\n\\sqrt{x}\n```')
+  assert.match(html, /Before .*<math[^>]*>.*<msup>.*<\/math>.* after\./)
+  assert.match(html, /<div class="math-block" data-source-line="2">.*<math[^>]*display="block"[^>]*>.*<mfrac>/)
+  assert.match(html, /<div class="math-block" data-source-line="6">[\s\S]*<msqrt>/)
+  assert.doesNotMatch(html, /data-copy-code/)
+})
+
+test('preserves escaped dollars and code with math delimiters', () => {
+  const html = renderMarkdown('\\$5 and `$x^2$`, and \\$x^2\\$.\n\n$$\n\n```text\n$$\n$x^2$\n$$\n```\n\n    $x^2$')
+  assert.match(html, /\$5 and <code>\$x\^2\$<\/code>, and \$x\^2\$/)
+  assert.match(html, /data-language="text">\$\$\n\$x\^2\$\n\$\$/)
+  assert.match(html, /<pre data-source-line="11"><code>\$x\^2\$/)
+  assert.doesNotMatch(html, /<math\b/)
+})
+
+test('keeps a math error local and rejects trusted-only commands', () => {
+  const diagnostics = []
+  const html = renderMarkdown('Bad $\\unknown{<b>private</b>}$.\n\n```math\n\\href{https://example.com}{link}\n```\n\n# Still here', diagnostics)
+  assert.match(html, /<code class="math-error"[^>]*>\\unknown\{&lt;b&gt;private&lt;\/b&gt;\}/)
+  assert.doesNotMatch(html, /<a\b|\shref=/)
+  assert.match(html, /<h1 data-source-line="7" id="still-here">Still here/)
+  assert.ok(diagnostics.some(({ kind }) => kind === 'markdown-math-error'))
+  assert.ok(diagnostics.every(({ detail }) => !detail.includes('private')))
+})
+
+test('assigns unique heading IDs to formatted Unicode titles and Setext headings', () => {
+  const html = renderMarkdown('## **Быстрый** `старт`\n\nБыстрый старт\n---\n\n## Быстрый старт-1\n\n## Быстрый старт')
+  assert.deepEqual([...html.matchAll(/<h2[^>]* id="([^"]+)"/g)].map((match) => match[1]), [
+    'быстрый-старт', 'быстрый-старт-1', 'быстрый-старт-1-1', 'быстрый-старт-2',
+  ])
+})
+
+test('keeps only approved HTML attributes and routes raw URLs through the preview rules', () => {
+  const html = renderMarkdown('<!-- hidden > <img src="ignored.png"> -->\n\n<img src="./runtime-image.svg" width="80" alt="A &amp; B > C" srcset="unwanted.png" style="width: 100px">\n\n<a href="guide.md#install" target="_blank">Guide</a>\n\n<a href="java&#x73;cript&#58;alert(1)">Blocked</a>\n\n<img src="file:///C:/image.png" onerror="alert(1)">\n\n<table><tr><th colspan="2" rowspan="4">Header</th><td colspan="-1">Cell</td></tr></table>')
+  assert.doesNotMatch(html, /hidden|ignored|srcset=|style=|target=|rowspan=|onerror=|javascript:|file:/)
+  assert.match(html, /<img alt="A &amp; B &gt; C" src="data:image\/gif;[^" ]+" data-resource-src="\.\/runtime-image\.svg" width="80" data-source-line="3">/)
+  assert.match(html, /<a href="guide\.md#install">Guide<\/a>/)
+  assert.match(html, /<a>Blocked<\/a>/)
+  assert.match(html, /<th colspan="2">Header<\/th><td>Cell<\/td>/)
 })
 
 test('normalizes common br forms without allowing other closing void tags', () => {
@@ -589,8 +657,8 @@ test('keeps Markdown special characters escaped inside fences', () => {
 
 test('keeps existing Markdown block and inline features working', () => {
   const html = renderMarkdown('# H1\n\n###### H6\n\nParagraph  \nhard break\nsoft break\n\n- outer\n  - nested\n\n1. ordered\n\n> quote\n\n    indented `code`\n\n**strong** *emphasis* ~~strike~~ [query](https://example.com/a?x=1&y=2) <https://example.com> \\*escaped\\*\n\n---\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```some-unknown-language\nunclosed')
-  assert.match(html, /<h1 data-source-line="1">H1<\/h1>/)
-  assert.match(html, /<h6 data-source-line="3">H6<\/h6>/)
+  assert.match(html, /<h1 data-source-line="1" id="h1">H1<\/h1>/)
+  assert.match(html, /<h6 data-source-line="3" id="h6">H6<\/h6>/)
   assert.match(html, /Paragraph<br>\nhard break\nsoft break/)
   assert.match(html, /<ul data-source-line="9">[\s\S]*<ul data-source-line="10">/)
   assert.match(html, /<ol data-source-line="12">/)

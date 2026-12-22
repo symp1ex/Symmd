@@ -1,20 +1,21 @@
 import MarkdownIt from 'markdown-it'
-import type Token from 'markdown-it/lib/token.mjs'
+import Token from 'markdown-it/lib/token.mjs'
+import { addMarkdownExtensions, type PreviewDiagnostic } from './extensions'
 
 const transparentPixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs='
 const allowedHtmlTags = new Set([
-  'article', 'aside', 'b', 'blockquote', 'br', 'caption', 'code', 'col', 'colgroup',
+  'a', 'article', 'aside', 'b', 'blockquote', 'br', 'caption', 'code', 'col', 'colgroup',
   'dd', 'del', 'details', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'footer',
-  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'i', 'ins', 'kbd', 'li',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'i', 'img', 'ins', 'kbd', 'li',
   'main', 'mark', 'ol', 'p', 'pre', 's', 'section', 'small', 'span', 'strong', 'sub',
   'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
 ])
 const blockHtmlTags = new Set([
   'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'figure', 'footer', 'h1',
-  'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'main', 'ol', 'p', 'pre', 'section',
+  'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'img', 'main', 'ol', 'p', 'pre', 'section',
   'table', 'ul',
 ])
-const voidHtmlTags = new Set(['br', 'col', 'hr'])
+const voidHtmlTags = new Set(['br', 'col', 'hr', 'img'])
 
 const markdown = new MarkdownIt({
   html: true,
@@ -22,14 +23,32 @@ const markdown = new MarkdownIt({
   typographer: false,
   breaks: false,
 })
+addMarkdownExtensions(markdown)
 
 function isClosingFenceLine(line: string | undefined, markup: string): boolean {
   const match = line?.replace(/\r$/, '').match(/^ {0,3}(`+|~+)[\t ]*$/)
   return Boolean(match && match[1][0] === markup[0] && match[1].length >= markup.length)
 }
 
+function htmlAttributes(source: string): Map<string, string> {
+  const attributes = new Map<string, string>()
+  for (const match of source.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const name = match[1].toLowerCase()
+    const value = match[2] ?? match[3] ?? match[4] ?? ''
+    if (!attributes.has(name)) {
+      attributes.set(name, value.replace(/&(?:#[xX]?[a-f\d]+|[a-z][a-z\d]*);/gi, markdown.utils.unescapeAll))
+    }
+  }
+  return attributes
+}
+
+function htmlURL(value: string | undefined): string {
+  const url = markdown.normalizeLink(value?.trim() ?? '')
+  return markdown.validateLink(url) ? url : ''
+}
+
 function sanitizeHtml(raw: string, sourceLine?: string): string {
-  const tagPattern = /<!--[\s\S]*?-->|<![^>]*>|<\/?[^>]*>/g
+  const tagPattern = /<!--[\s\S]*?(?:-->|$)|<(?:"[^"]*"|'[^']*'|[^"'<>])*>/g
   let rendered = ''
   let offset = 0
   let sourceLineAdded = false
@@ -38,10 +57,11 @@ function sanitizeHtml(raw: string, sourceLine?: string): string {
     const index = match.index ?? 0
     rendered += markdown.utils.escapeHtml(raw.slice(offset, index))
     const rawTag = match[0]
-    const tag = rawTag.match(/^<\s*(\/?)\s*([a-z][a-z0-9-]*)(?:\s[^<>]*?)?\s*(\/?)>$/i)
+    offset = index + rawTag.length
+    if (rawTag.startsWith('<!--')) continue
+    const tag = rawTag.match(/^<(\/?)([a-z][a-z0-9-]*)(?=[\s/>])([\s\S]*)>$/i)
     if (!tag) {
       rendered += markdown.utils.escapeHtml(rawTag)
-      offset = index + rawTag.length
       continue
     }
 
@@ -50,21 +70,35 @@ function sanitizeHtml(raw: string, sourceLine?: string): string {
     if (name === 'br' && closing) {
       rendered += '<br>'
     } else if (name === 'input' && !closing) {
-      const checked = /\schecked(?:\s|=|\/?>)/i.test(rawTag)
+      const checked = htmlAttributes(tag[3]).has('checked')
       rendered += `<input type="checkbox" disabled${checked ? ' checked' : ''}>`
     } else if (!allowedHtmlTags.has(name) || (closing && voidHtmlTags.has(name))) {
       rendered += markdown.utils.escapeHtml(rawTag)
     } else if (closing) {
       rendered += `</${name}>`
     } else {
-      const open = name === 'details' && /\sopen(?:\s|=|\/?>)/i.test(rawTag) ? ' open' : ''
-      const line: string = sourceLine && !sourceLineAdded && blockHtmlTags.has(name)
-        ? ` data-source-line="${markdown.utils.escapeHtml(sourceLine)}"`
-        : ''
-      sourceLineAdded ||= Boolean(line)
-      rendered += `<${name}${open}${line}>`
+      const attrs = htmlAttributes(tag[3])
+      const token = new Token('html_tag', name, 0)
+      if (name === 'details' && attrs.has('open')) token.attrSet('open', '')
+      if (name === 'a') {
+        const href = htmlURL(attrs.get('href'))
+        if (href) token.attrSet('href', href)
+      }
+      if (name === 'img') {
+        token.attrSet('alt', attrs.get('alt') ?? '')
+        const src = htmlURL(attrs.get('src'))
+        if (src) setImageSource(token, src)
+        const width = attrs.get('width')
+        if (width && /^\d{1,5}$/.test(width) && Number(width) > 0) token.attrSet('width', width)
+      }
+      const colspan = attrs.get('colspan')
+      if ((name === 'th' || name === 'td') && colspan && /^\d{1,4}$/.test(colspan) && Number(colspan) > 0) token.attrSet('colspan', colspan)
+      if (sourceLine && !sourceLineAdded && blockHtmlTags.has(name)) {
+        token.attrSet('data-source-line', sourceLine)
+        sourceLineAdded = true
+      }
+      rendered += markdown.renderer.renderToken([token], 0, markdown.options)
     }
-    offset = index + rawTag.length
   }
 
   return rendered + markdown.utils.escapeHtml(raw.slice(offset))
@@ -78,10 +112,27 @@ markdown.core.ruler.push('symmd_source_lines', (state) => {
   for (const token of state.tokens) {
     if (token.type === 'fence' && token.map) {
       token.meta = { ...token.meta, symmdClosedFence: isClosingFenceLine(sourceLines[token.map[1] - 1], token.markup) }
+      if (token.info.trim().split(/\s+/, 1)[0]?.toLowerCase() === 'math') token.type = 'math_block'
     }
-    if (token.map && (token.nesting === 1 || token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block')) {
+    if (token.map && (token.nesting === 1 || ['fence', 'code_block', 'html_block', 'front_matter', 'math_block'].includes(token.type))) {
       token.attrSet('data-source-line', String(token.map[0] + 1))
     }
+  }
+})
+
+markdown.core.ruler.push('symmd_heading_ids', (state) => {
+  const ids = new Set<string>()
+  for (const [index, token] of state.tokens.entries()) {
+    if (token.type !== 'heading_open') continue
+    const text = state.tokens[index + 1].children?.map((child) => {
+      if (child.type === 'softbreak' || child.type === 'hardbreak') return ' '
+      return ['text', 'code_inline', 'image', 'math_inline'].includes(child.type) ? child.content : ''
+    }).join('') ?? ''
+    const base = text.normalize('NFC').toLowerCase().trim().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/\s+/g, '-') || 'heading'
+    let id = base
+    for (let suffix = 1; ids.has(id); suffix += 1) id = `${base}-${suffix}`
+    token.attrSet('id', id)
+    ids.add(id)
   }
 })
 
@@ -118,11 +169,7 @@ markdown.renderer.rules.fence = (tokens, index) => {
   return `<div class="code-block"${sourceLineAttribute}><button type="button" class="code-copy" data-copy-code aria-label="Copy code" title="Copy code">${copyIcon}${successIcon}</button><pre><code${languageAttributes}>${markdown.utils.escapeHtml(content)}</code></pre></div>\n`
 }
 
-const defaultImageRule = markdown.renderer.rules.image
-markdown.renderer.rules.image = (tokens, index, options, env, self) => {
-  const token = tokens[index]
-  const source = token.attrGet('src') ?? ''
-
+function setImageSource(token: Token, source: string): void {
   let decodedSource = ''
   try {
     decodedSource = decodeURIComponent(source)
@@ -136,7 +183,7 @@ markdown.renderer.rules.image = (tokens, index, options, env, self) => {
   const isLocalImage = decodedSource !== '' && (isWindowsPath || (!hasScheme && !decodedSource.startsWith('//')))
 
   if (isRemoteImage || isDataImage) {
-    // markdown-it has already validated and normalized this image URL.
+    token.attrSet('src', source)
   } else if (isLocalImage) {
     token.attrSet('src', transparentPixel)
     token.attrSet('data-resource-src', source)
@@ -145,10 +192,16 @@ markdown.renderer.rules.image = (tokens, index, options, env, self) => {
     token.attrSet('data-blocked-src', source)
     token.attrSet('title', 'Image source is blocked')
   }
+}
+
+const defaultImageRule = markdown.renderer.rules.image
+markdown.renderer.rules.image = (tokens, index, options, env, self) => {
+  const token = tokens[index]
+  setImageSource(token, token.attrGet('src') ?? '')
   const renderer = defaultImageRule ?? ((items: Token[], tokenIndex: number, rendererOptions, _rendererEnv, rendererSelf) => rendererSelf.renderToken(items, tokenIndex, rendererOptions))
   return renderer(tokens, index, options, env, self)
 }
 
-export function renderMarkdown(source: string): string {
-  return markdown.render(source)
+export function renderMarkdown(source: string, diagnostics?: PreviewDiagnostic[]): string {
+  return markdown.render(source, { diagnostics })
 }

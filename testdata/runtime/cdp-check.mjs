@@ -113,7 +113,111 @@ async function snapshot() {
   }))()`)
 }
 
-if (action === 'snapshot') {
+if (action === 'markdown-compat') {
+  // Start Symmd with testdata/runtime/markdown-preview-compat.md as its initial disk file.
+  const probe = (code) => evaluate(`(() => {
+    const root = document.querySelector('.markdown-preview')
+    const active = document.querySelector('.tab--active')?.textContent.trim().replace(/×$/, '')
+    const tabs = [...document.querySelectorAll('.tab')]
+    const links = (href) => [...root.querySelectorAll('a[href]')].filter((anchor) => anchor.getAttribute('href') === href)
+    ${code}
+  })()`)
+  async function until(code, description) {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (await probe(code)) return
+      await wait(100)
+    }
+    assert.fail(description)
+  }
+  const sourceName = 'markdown-preview-compat.md'
+  const sourceTab = `active === ${JSON.stringify(sourceName)}`
+  const guideTab = "active === 'guide.md'"
+  const visibleInstall = `(() => {
+    const heading = root.querySelector('h2#install')
+    if (!heading || root.scrollTop <= 0) return false
+    const viewport = root.getBoundingClientRect()
+    const bounds = heading.getBoundingClientRect()
+    return bounds.top >= viewport.top - 2 && bounds.bottom <= viewport.bottom + 2
+  })()`
+  async function checkInstall(tab, description) {
+    const condition = `return ${tab} && ${visibleInstall}`
+    await until(condition, description)
+    await wait(200)
+    assert.equal(await probe(condition), true, `${description} after scroll synchronization settles`)
+  }
+  await until(`return ${sourceTab}`, 'Start Symmd with markdown-preview-compat.md')
+  await evaluate(`(() => {
+    document.querySelector('#markdown-compat-probe')?.remove()
+    const style = document.createElement('style')
+    style.id = 'markdown-compat-probe'
+    style.textContent = '.markdown-preview, .editor-host { max-height: 320px !important; }'
+    document.head.appendChild(style)
+  })()`)
+  for (const mode of ['Preview', 'Split']) {
+    await evaluate(`[...document.querySelectorAll('.view-switcher button')].find((button) => button.textContent === ${JSON.stringify(mode)}).click()`)
+    await until(`return ${sourceTab} && root?.querySelectorAll('img').length === 2 && [...root.querySelectorAll('img')].every((image) => image.naturalWidth === 640)`, `${mode}: the two local images must load through the native bridge`)
+    assert.deepEqual(await probe(`return {
+      metadata: [...root.querySelectorAll('.markdown-preview__content > table:first-child th')].map((cell) => cell.textContent),
+      headingLine: root.querySelector('h1')?.dataset.sourceLine,
+      math: root.querySelectorAll('math').length,
+      blockMath: root.querySelectorAll('.math-block math[display="block"]').length,
+      sourceCode: root.querySelector('.code-block code')?.textContent.includes('$x^2$'),
+      escapedDollar: root.textContent.includes('$5'),
+      commentHidden: !root.textContent.includes('MARKDOWN_PREVIEW_COMMENT_SHOULD_BE_HIDDEN'),
+      htmlImageWidth: root.querySelector('img[width="80"]')?.getBoundingClientRect().width,
+      htmlImageAlt: root.querySelector('img[width="80"]')?.alt,
+      colspan: root.querySelector('th[colspan]')?.colSpan,
+      separator: root.querySelectorAll('hr').length,
+      editor: Boolean(document.querySelector('.monaco-editor')),
+    }`), {
+      metadata: ['name', 'description'], headingLine: '6', math: 3, blockMath: 2, sourceCode: true,
+      escapedDollar: true, commentHidden: true, htmlImageWidth: 80, htmlImageAlt: 'Локальная проверочная карточка Symmd',
+      colspan: 2, separator: 1, editor: mode === 'Split',
+    })
+    assert.equal(await probe(`const details = root.querySelector('details'); details.open = false; details.querySelector('summary').click(); return details.open`), true)
+    if (mode === 'Split' && (await evaluate('window.GetPreferences()')).previewSync) {
+      await probe(`document.querySelector('.monaco-editor textarea').focus()`)
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: 2 })
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'End', code: 'End', windowsVirtualKeyCode: 35, modifiers: 2 })
+      await until('return root.scrollTop > 100', 'Split: revealing the last source line in Monaco must also move the preview')
+      await probe('root.scrollTop = 0')
+      await until(`return Number(document.querySelector('.monaco-editor .line-numbers')?.textContent) === 1`, 'Split: scrolling the preview back to the front matter must reveal the first editor lines')
+    }
+    await probe(`root.scrollTop = 0; links('#install')[0].click()`)
+    await checkInstall(sourceTab, `${mode}: current document link must scroll to Install`)
+    await probe(`links('guide.md#install')[0].click()`)
+    await checkInstall(guideTab, `${mode}: a newly opened guide must scroll to Install`)
+    assert.deepEqual(await probe(`return [root.querySelector('h1')?.dataset.sourceLine, root.querySelectorAll('input[disabled]').length, root.querySelectorAll('table').length, tabs.length]`), ['1', 2, 1, 2])
+    await probe(`links('${sourceName}#install')[0].click()`)
+    await checkInstall(sourceTab, `${mode}: return link must scroll in the existing source tab`)
+    await probe(`links('guide.md#install')[0].click()`)
+    await checkInstall(`${guideTab} && tabs.length === 2`, `${mode}: repeated navigation must reuse the guide tab and scroll to Install`)
+    await probe(`tabs[0].click()`)
+    await until(`return ${sourceTab} && links('guide.md#install').length === 2`, `${mode}: source tab must have the HTML link`)
+    await probe(`links('guide.md#install')[1].click()`)
+    await checkInstall(`${guideTab} && tabs.length === 2`, `${mode}: the HTML link must navigate using the same tab model`)
+    await probe(`tabs[1].querySelector('.tab__close').click()`)
+    await until(`return ${sourceTab} && links('guide.md').length === 1`, `${mode}: return to the source after closing guide.md`)
+    await probe(`links('guide.md')[0].click()`)
+    await until(`return ${guideTab} && root?.querySelector('h1') && !${visibleInstall}`, `${mode}: an ordinary file link must open without an anchor jump`)
+    await probe(`tabs[1].querySelector('.tab__close').click()`)
+    await until(`return ${sourceTab} && root?.querySelector('h2#install')`, `${mode}: return to the source for the missing heading probe`)
+    await probe(`
+      const link = document.createElement('a')
+      link.href = '#missing-preview-heading'
+      root.appendChild(link)
+      link.click()
+      link.remove()
+    `)
+    await until(`return ${sourceTab} && document.querySelector('.statusbar').textContent.includes('Heading not found')`, `${mode}: a missing heading must leave the tab open and report the error`)
+  }
+  await evaluate(`document.querySelector('#markdown-compat-probe').remove()`)
+  console.log('Markdown compatibility passed in Preview and Split')
+  const closed = new Promise((resolve) => socket.addEventListener('close', resolve, { once: true }))
+  socket.close()
+  await closed
+  process.exit(0)
+} else if (action === 'snapshot') {
   await wait(1000)
 } else if (action === 'new-edit') {
   await evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === 'New')?.click()`)

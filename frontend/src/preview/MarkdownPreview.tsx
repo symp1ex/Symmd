@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { native, type MarkdownFile } from '../bridge/native'
 import * as monaco from '../editor/monaco'
+import type { PreviewDiagnostic } from '../markdown/extensions'
 import { renderMarkdown } from '../markdown/render'
 import { isSaveableLink } from './linkContext'
 import { startMermaidRendering } from './mermaid'
@@ -39,18 +40,73 @@ interface Props {
   documentPath: string
   sourceLine: number
   onSourceLine(line: number): void
-  onOpenDocument(file: MarkdownFile): void
+  onOpenDocument(file: MarkdownFile, fragment?: string): Promise<void>
+  fragmentRequest?: { fragment: string }
+  onFragmentHandled(request: { fragment: string }): void
   onError(message: string): void
   syncEnabled: boolean
   theme: 'dark' | 'light'
   zoom: number
 }
 
-export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine, onOpenDocument, onError, syncEnabled, theme, zoom }: Props) {
+function reportPreviewError(kind: string, detail: string): void {
+  void native.reportRuntimeEvent(kind, detail).catch(() => undefined)
+}
+
+function nativeFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  const operation = message.match(/^(parse (?:link|resource reference)|decode (?:link path|resource path)|open relative link|resolve resource|stat resource|read resource|read|open shell)(?=[: ])/)
+  if (operation) return `${operation[0]} failed`
+  const knownReasons = [
+    'link scheme is blocked', 'absolute local links are blocked', 'relative link points to a directory',
+    'save the document before opening relative links', 'only local filesystem resources are supported',
+    'resource is not a file or is larger than 25 MiB', 'only image resources are supported', 'resource content is not an image',
+  ]
+  return knownReasons.includes(message) ? message : 'native request failed'
+}
+
+export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine, onOpenDocument, fragmentRequest, onFragmentHandled, onError, syncEnabled, theme, zoom }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
-  const syncingRef = useRef(false)
+  const programmaticScrollTopRef = useRef<number>(undefined)
+  const latestLinkRef = useRef(0)
   const codeSourcesRef = useRef(new WeakMap<HTMLElement, string>())
-  const html = useMemo(() => renderMarkdown(source), [source])
+  const { html, diagnostics } = useMemo(() => {
+    const diagnostics: PreviewDiagnostic[] = []
+    return { html: renderMarkdown(source, diagnostics), diagnostics }
+  }, [source])
+  const reportedDiagnostics = useRef<PreviewDiagnostic[]>(undefined)
+
+  useEffect(() => {
+    if (reportedDiagnostics.current === diagnostics) return
+    reportedDiagnostics.current = diagnostics
+    for (const { kind, detail } of diagnostics) reportPreviewError(kind, detail)
+  }, [diagnostics])
+
+  const scrollToBlock = useCallback((target: HTMLElement) => {
+    const host = hostRef.current
+    if (!host) return
+    target.scrollIntoView({ block: 'start', behavior: 'instant' })
+    programmaticScrollTopRef.current = host.scrollTop
+  }, [])
+
+  const revealFragment = useCallback((fragment: string) => {
+    let id: string
+    try {
+      id = decodeURIComponent(fragment).normalize('NFC')
+    } catch {
+      reportPreviewError('markdown-link-error', 'Could not navigate to heading: invalid fragment encoding')
+      onError('Invalid heading link')
+      return
+    }
+    const headings = hostRef.current?.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]')
+    const target = headings && Array.from(headings).find((heading) => heading.id === id)
+    if (!target) {
+      reportPreviewError('markdown-link-error', 'Could not navigate to heading: heading not found')
+      onError('Heading not found')
+      return
+    }
+    scrollToBlock(target)
+  }, [onError, scrollToBlock])
 
   useEffect(() => {
     let cancelled = false
@@ -86,8 +142,11 @@ export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine
       if (!reference || !documentPath) continue
       void native.resolveResource(documentPath, reference).then((dataURL) => {
         if (!cancelled && image.isConnected) image.src = dataURL
-      }).catch(() => {
-        if (!cancelled && image.isConnected) image.alt = `${image.alt} (image unavailable)`
+      }).catch((error: unknown) => {
+        if (!cancelled && image.isConnected) {
+          image.alt = `${image.alt} (image unavailable)`
+          reportPreviewError('resource-error', `Could not resolve preview image: ${nativeFailureReason(error)}`)
+        }
       })
     }
     return () => { cancelled = true }
@@ -102,12 +161,17 @@ export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine
       if (Number(block.dataset.sourceLine) > sourceLine) break
       target = block
     }
-    if (target) {
-      syncingRef.current = true
-      target.scrollIntoView({ block: 'start' })
-      requestAnimationFrame(() => { syncingRef.current = false })
-    }
-  }, [sourceLine, html, syncEnabled])
+    if (target) scrollToBlock(target)
+  }, [sourceLine, html, syncEnabled, scrollToBlock])
+
+  useEffect(() => {
+    if (!fragmentRequest) return
+    const frame = requestAnimationFrame(() => {
+      revealFragment(fragmentRequest.fragment)
+      onFragmentHandled(fragmentRequest)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [fragmentRequest, html, onFragmentHandled, revealFragment])
 
   return (
     <article
@@ -115,8 +179,9 @@ export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine
       ref={hostRef}
       tabIndex={0}
       onScroll={(event) => {
-        if (syncingRef.current || !syncEnabled) return
         const root = event.currentTarget
+        if (!syncEnabled || root.scrollTop === programmaticScrollTopRef.current) return
+        programmaticScrollTopRef.current = undefined
         const blocks = [...root.querySelectorAll<HTMLElement>('[data-source-line]')]
         const top = root.getBoundingClientRect().top + 8
         let current = blocks[0]
@@ -178,15 +243,29 @@ export function MarkdownPreview({ source, documentPath, sourceLine, onSourceLine
         const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
         if (!anchor) return
         event.preventDefault()
-        void native.openLink(documentPath, anchor.getAttribute('href') ?? '')
-          .then((file) => { if (file) onOpenDocument(file) })
-          .catch((error: unknown) => onError(error instanceof Error ? error.message : String(error)))
+        const reference = anchor.getAttribute('href') ?? ''
+        const request = ++latestLinkRef.current
+        if (reference.startsWith('#')) {
+          if (reference.length > 1) revealFragment(reference.slice(1))
+          return
+        }
+        const hash = reference.indexOf('#')
+        void native.openLink(documentPath, reference)
+          .then((file) => {
+            if (file && hostRef.current && request === latestLinkRef.current) {
+              return onOpenDocument(file, hash < 0 ? undefined : reference.slice(hash + 1))
+            }
+          })
+          .catch((error: unknown) => {
+            reportPreviewError('markdown-link-error', `Could not open preview link: ${nativeFailureReason(error)}`)
+            if (hostRef.current && request === latestLinkRef.current) onError(error instanceof Error ? error.message : String(error))
+          })
       }}
     >
       <div
         className="markdown-preview__content"
         style={{ zoom: zoom / 100 }}
-        // Raw Markdown HTML is reduced to an attribute-free allowlist before it reaches this sink.
+        // Raw Markdown HTML reaches this sink only through the tag and attribute allowlist.
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </article>
